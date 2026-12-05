@@ -5,6 +5,7 @@ import { BackHeader, Footer, PostCounter } from "../components/chrome.tsx";
 import { DraftStatus, draftExcerpt } from "../components/draftBits.tsx";
 import { DeviceSaveStatus, MediaFrame, MediaThumb } from "../components/media.tsx";
 import { composeDraftPost, xWeightedLength, type Draft } from "../lib/draft.ts";
+import {aiFailureMessage} from '../lib/aiErrors.ts';
 
 const DISCLAIMER = "X上で修正した内容や、投稿したかどうかは、ここには反映されません。";
 
@@ -97,10 +98,20 @@ export function DraftDetail({ draftId }: { draftId: string }) {
         {aiEnabled && draft.generation === "generating" ? (
           <p className="notice">投稿文を生成しています。完了するとこの投稿案に入ります。</p>
         ) : null}
-        {aiEnabled && (draft.generation === "failed" || draft.generation === "quota") ? (
+        {aiEnabled && draft.generation === "failed" && draft.generationError === "cancelled" ? (
+          <div className="notice" role="status">
+            <div>
+              <p>{aiFailureMessage('cancelled')}</p>
+              <button type="button" className="inline-action" onClick={() => void retryGenerate(draft.id)}>
+                投稿文をつくる
+              </button>
+            </div>
+          </div>
+        ) : null}
+        {aiEnabled && (draft.generation === "failed" || draft.generation === "quota") && draft.generationError !== "cancelled" ? (
           <div className="notice is-error" role="alert">
             <div>
-              <p>投稿文を作成できませんでした。記録はそのまま残っています。</p>
+              <p>{draft.generation === 'quota' ? '利用上限に達しました。時間をおいて再試行してください。' : aiFailureMessage(draft.generationError)}</p>
               <button type="button" className="inline-action" onClick={() => void retryGenerate(draft.id)}>
                 再試行
               </button>

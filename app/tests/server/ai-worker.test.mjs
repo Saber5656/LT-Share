@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import {createWorker} from '../../server/ai-worker.mjs';
 const env={LT_AI_ENDPOINT:'https://lt-share-ai.example.workers.dev/summary',LT_AI_SERVICE_TOKEN:'test-secret',LT_AI_FREE_TIER_CONFIRMED:'true'};
 const png=Uint8Array.from([137,80,78,71,13,10,26,10,0]);
-function request({bytes=png,type='image/png',tags,headers={},...options}={}) {
+function request({bytes=png,type='image/png',tags,maxCharacters,headers={},...options}={}) {
  const body=new FormData();body.set('image',new Blob([bytes],{type}),'slide.png');
  if(tags!==undefined)body.set('tags',tags);
+ if(maxCharacters!==undefined)body.set('maxCharacters',String(maxCharacters));
  return new Request('https://lt.example/api/summary',{method:'POST',body,headers:{'oai-authenticated-user-id':'user','X-LT-Share-Request':'summary-v1',...headers},...options});
 }
 const result=(value={text:'画面に表示された技術の説明です。'})=>Response.json(value);
@@ -18,8 +19,22 @@ test('authentication and CSRF block provider invocation',async()=>{const {worker
 test('unconfigured summary is unavailable',async()=>{const {worker,calls}=fixture();assert.equal((await worker.fetch(request(),{})).status,503);assert.equal(calls.length,0);});
 test('bridge sends only validated bytes to configured HTTPS worker without redirects',async()=>{
  const {worker,calls}=fixture();const r=await worker.fetch(request({tags:'["技術"]',headers:{Origin:'https://lt.example'}}),env);
- assert.equal(r.status,200);assert.deepEqual(await r.json(),{text:'画面に表示された技術の説明です。'});
+ assert.equal(r.status,200);assert.deepEqual(await r.json(),{text:'画面に表示された技術の説明です。',budgetApplied:false});
  const [url,init]=calls[0];assert.equal(url,env.LT_AI_ENDPOINT);assert.equal(init.redirect,'manual');assert.equal(init.headers.Authorization,'Bearer test-secret');assert.equal(init.headers['Content-Type'],'image/png');assert.deepEqual(init.body,png);
+});
+test('summary character budget defaults to 100, accepts 20..100, and is forwarded before inference',async()=>{
+ for (const [maxCharacters,expected] of [[undefined,'100'],[20,'20'],[57,'57'],[100,'100']]) {
+  const {worker,calls}=fixture();
+  assert.equal((await worker.fetch(request({maxCharacters}),env)).status,200);
+  assert.equal(calls[0][1].headers['X-LT-Summary-Max-Characters'],expected);
+ }
+});
+test('invalid summary character budgets are rejected without provider invocation',async()=>{
+ for (const maxCharacters of [19,101,0,-1,1.5,'abc','']) {
+  const {worker,calls}=fixture();
+  assert.equal((await worker.fetch(request({maxCharacters}),env)).status,400);
+  assert.equal(calls.length,0);
+ }
 });
 test('invalid endpoints and missing bridge secret fail closed',async()=>{
  for(const endpoint of ['http://example.workers.dev/summary','https://evil.example/summary','https://example.workers.dev/summary?token=secret','https://user:pass@example.workers.dev/summary','https://example.workers.dev/other']){
@@ -30,7 +45,13 @@ test('invalid multipart, image magic, empty and oversized images and tags reject
 test('stream limit ignores understated Content-Length and cancels body',async()=>{let cancelled=false;let chunks=0;const body=new ReadableStream({pull(c){chunks++;c.enqueue(new Uint8Array(1024*1024));},cancel(){cancelled=true;}});const req=new Request('https://lt.example/api/summary',{method:'POST',duplex:'half',body,headers:{'oai-authenticated-user-id':'u','X-LT-Share-Request':'summary-v1','content-type':'multipart/form-data; boundary=x','content-length':'1'}});const {worker,calls}=fixture();assert.equal((await worker.fetch(req,env)).status,413);assert.ok(cancelled);assert.ok(chunks<=6);assert.equal(calls.length,0);});
 test('valid jpeg/webp accepted; MIME mismatch rejected',async()=>{const {worker}=fixture();for(const [bytes,type] of [[Uint8Array.from([255,216,255,224]),'image/jpeg'],[new TextEncoder().encode('RIFFxxxxWEBPVP8 '),'image/webp']])assert.equal((await worker.fetch(request({bytes,type}),env)).status,200);assert.equal((await worker.fetch(request({type:'image/jpeg'}),env)).status,415);});
 test('invalid bridge results fail without exposing raw data',async()=>{for(const value of [{text:''},{text:' '},{text:'😀'.repeat(141)},{summary:'a'},{}]){const {worker}=fixture(()=>result(value));assert.equal((await worker.fetch(request(),env)).status,502);}const {worker}=fixture(()=>new Response('provider-secret'));const r=await worker.fetch(request(),env);assert.equal(r.status,502);assert.ok(!(await r.text()).includes('provider-secret'));});
-test('unicode cap counts codepoints; output remains JSON text',async()=>{const {worker}=fixture(()=>result({text:'😀'.repeat(140)}));assert.equal((await worker.fetch(request(),env)).status,200);});
+test('bridge validates the selected budget after trimming upstream output',async()=>{
+ const tooLong=fixture(()=>result({text:'あ'.repeat(21),maxCharacters:20}));
+ assert.equal((await tooLong.worker.fetch(request({maxCharacters:20}),env)).status,502);
+ const trimmed=fixture(()=>result({text:'  あいう  '}));
+ assert.deepEqual(await (await trimmed.worker.fetch(request({maxCharacters:20}),env)).json(),{text:'あいう',budgetApplied:false});
+});
+test('unicode cap counts codepoints; output remains JSON text',async()=>{const {worker}=fixture(()=>result({text:'😀'.repeat(140),maxCharacters:100}));assert.equal((await worker.fetch(request(),env)).status,502);});
 test('provider errors mapped safely without retry',async()=>{for(const [upstream,status,code] of [[422,422,'unreadable'],[504,504,'timeout'],[503,503,'unavailable'],[429,429,'quota'],[401,503,'unavailable'],[403,503,'unavailable'],[500,502,'provider_error']]){const {worker,calls}=fixture(()=>new Response('test-secret upstream-private',{status:upstream}));const r=await worker.fetch(request(),env);assert.equal(r.status,status);assert.equal((await r.json()).code,code);assert.equal(calls.length,1);}});
 test('network and timeout failures are safe and never retried',async()=>{const f=fixture(()=>{throw Error('test-secret');});assert.equal((await f.worker.fetch(request(),env)).status,502);assert.equal(f.calls.length,1);const t=fixture(()=>new Promise(()=>{}),{timeoutMs:5});assert.equal((await t.worker.fetch(request(),env)).status,504);assert.equal(t.calls.length,1);assert.ok(t.calls[0][1].signal.aborted);});
 test('static bytes and strict SPA fallback; unknown API never falls back or fetches',async()=>{let calls=0;const worker=createWorker({'/index.html':{mime:'text/html',base64:btoa('SPA')},'/a.bin':{mime:'application/octet-stream',base64:btoa('\x00\xff')}},{fetch:()=>{calls++;throw Error();}});const r=await worker.fetch(new Request('https://lt.example/a.bin?v=1'),{});assert.deepEqual(new Uint8Array(await r.arrayBuffer()),Uint8Array.from([0,255]));assert.equal(await (await worker.fetch(new Request('https://lt.example/page',{headers:{accept:'text/html'}}),{})).text(),'SPA');for(const [path,options] of [['/missing.js',{}],['/api/nope',{headers:{accept:'text/html'}}],['/api',{headers:{accept:'text/html'}}],['/page',{}],['/page',{method:'POST',headers:{accept:'text/html'}}]])assert.ok((await worker.fetch(new Request('https://lt.example'+path,options),{})).status>=400);assert.equal(calls,0);});
@@ -93,4 +114,15 @@ test('health and summary succeed on a Workers-compatible fetch',async()=>{
  }});
  assert.equal((await (await worker.fetch(new Request('https://lt.example/api/ai/status'),env)).json()).available,true);
  assert.equal((await worker.fetch(request(),env)).status,200);
+});
+
+
+test('staged rollout preserves legacy output and identifies applied budgets',async()=>{
+ const legacy=fixture(()=>result({text:'あ'.repeat(110)}));
+ const before=await legacy.worker.fetch(request({maxCharacters:60}),env);
+ assert.equal(before.status,200);assert.equal((await before.json()).budgetApplied,false);
+ const current=fixture(()=>result({text:'短い感想',maxCharacters:60}));
+ assert.deepEqual(await (await current.worker.fetch(request({maxCharacters:60}),env)).json(),{text:'短い感想',budgetApplied:true});
+ const bad=fixture(()=>result({text:'短い感想',maxCharacters:40}));
+ assert.equal((await bad.worker.fetch(request({maxCharacters:60}),env)).status,502);
 });

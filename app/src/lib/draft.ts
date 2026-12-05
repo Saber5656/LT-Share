@@ -2,6 +2,7 @@
 // Ported from the approved screen mock (mock/src/lib/draft.ts) and extended with
 // legacy device-export states and persistence-friendly fields (6.2).
 
+import type { AiErrorCode } from './aiErrors.ts';
 export type MediaKind = "photo" | "video";
 
 // "unsaved"    held in the app; existence of a device original is unconfirmed
@@ -40,6 +41,7 @@ export type Draft = {
   media: Media | null;
   includeDeveloper: boolean;
   generation: Generation;
+  generationError?: AiErrorCode;
   // The draft was handed to X. Never means "posted" (FR-11).
   openedInX: boolean;
 };
@@ -60,7 +62,7 @@ export type DraftAction =
   | { type: "saveFailed"; draftId: string; mediaId: string }
   | { type: "generateStart"; draftId: string; mediaId?: string; replaceUserText?: boolean }
   | { type: "generateDone"; draftId: string; mediaId?: string; text: string }
-  | { type: "generateFailed"; draftId: string; mediaId?: string; reason: "failed" | "quota" }
+  | { type: "generateFailed"; draftId: string; mediaId?: string; reason: "failed" | "quota"; errorCode?: AiErrorCode }
   | { type: "setBody"; body: string }
   | { type: "setIncludeDeveloper"; value: boolean }
   | { type: "openedInX"; draftId: string }
@@ -153,6 +155,13 @@ export function composePost({
 
 export function composeDraftPost(draft: Draft): string {
   return composePost({ body: draft.body, tags: draft.tags, includeDeveloper: draft.includeDeveloper });
+}
+
+/** Reserve the developer label too, so enabling it later does not overflow. */
+export function summaryCharacterBudget(tags: string[]): number {
+  const suffix = composePost({body:'', tags, includeDeveloper:true});
+  const available = X_POST_LIMIT - xWeightedLength(suffix) - 2;
+  return Math.max(0, Math.min(100, Math.floor(available / 2)));
 }
 
 // X counts most CJK characters as 2 and Latin/punctuation ranges as 1, and every
@@ -248,7 +257,7 @@ export function draftReducer(state: DraftState, action: DraftAction): DraftState
         history: state.current.media && state.current.media.id !== action.media.id
           ? [...state.history, { ...state.current, id: `${state.current.id}:media:${state.current.media.id}`, generation: state.current.generation === "generating" ? "idle" : state.current.generation }]
           : state.history,
-        current: { ...state.current, media: action.media, generation: "idle", generationReplacesUserText: false },
+        current: { ...state.current, media: action.media, generation: "idle", generationError: undefined, generationReplacesUserText: false },
       };
     case "saveHandedOff":
       return updateMediaStatus(state, action.draftId, action.mediaId, (status) =>
@@ -267,7 +276,7 @@ export function draftReducer(state: DraftState, action: DraftAction): DraftState
         status === "saved" ? status : "failed",
       );
     case "generateStart":
-      return updateDraft(state, action.draftId, (draft) => action.mediaId && draft.media?.id !== action.mediaId ? draft : ({ ...draft, generationReplacesUserText: action.replaceUserText === true, generation: "generating" }));
+      return updateDraft(state, action.draftId, (draft) => action.mediaId && draft.media?.id !== action.mediaId ? draft : ({ ...draft, generationError: undefined, generationReplacesUserText: action.replaceUserText === true, generation: "generating" }));
     case "generateDone":
       // NFR-02: never overwrite text the user wrote or edited.
       return updateDraft(state, action.draftId, (draft) =>
@@ -276,7 +285,7 @@ export function draftReducer(state: DraftState, action: DraftAction): DraftState
           : { ...draft, body: action.text, bodySource: "ai", generation: "done", generationReplacesUserText: false },
       );
     case "generateFailed":
-      return updateDraft(state, action.draftId, (draft) => action.mediaId && draft.media?.id !== action.mediaId ? draft : ({ ...draft, generation: action.reason, generationReplacesUserText: false }));
+      return updateDraft(state, action.draftId, (draft) => action.mediaId && draft.media?.id !== action.mediaId ? draft : ({ ...draft, generation: action.reason, generationError: action.errorCode, generationReplacesUserText: false }));
     case "setBody":
       return {
         ...state,

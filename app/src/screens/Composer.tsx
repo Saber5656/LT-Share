@@ -1,3 +1,4 @@
+import {aiFailureMessage} from '../lib/aiErrors.ts';
 import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import {
   ArrowsClockwiseIcon,
@@ -325,14 +326,14 @@ function BodyField() {
 
   return (
     <div className="body-field">
-      {serverAiState.phase === "ready" && (draft.generation === "failed" || draft.generation === "quota") ? (
+      {serverAiState.phase === "ready" && (draft.generation === "failed" || draft.generation === "quota") && draft.generationError !== 'cancelled' ? (
         <div className="notice is-error" role="alert">
           <WarningCircleIcon size={20} weight="fill" aria-hidden="true" />
           <div>
             <p>
               {draft.generation === "quota"
                 ? "利用上限に達しました。時間をおいて再試行するか、手入力してください。"
-                : "投稿文を作成できませんでした。記録はそのまま残っています。"}
+                : aiFailureMessage(draft.generationError)}
             </p>
             <button type="button" className="inline-action" onClick={() => void retryGenerate(draft.id)}>
               再試行
@@ -340,6 +341,7 @@ function BodyField() {
           </div>
         </div>
       ) : null}
+      {draft.generation === 'failed' && draft.generationError === 'cancelled' ? <p className="field-note" role="status">{aiFailureMessage('cancelled')}</p> : null}
       {draft.generation === "generating" ? (
         <p className="field-note" role="status" aria-live="polite">投稿文を作成中です。先に編集することもできます。</p>
       ) : null}

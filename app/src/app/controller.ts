@@ -216,7 +216,7 @@ export function useController({
     activeTarget.current = null;
     activeGenerations.current.clear();
     serverRef.current.cancel();
-    if (target) dispatch({ type: "generateFailed", ...target, reason: "failed" });
+    if (target) dispatch({ type: "generateFailed", ...target, reason: "failed", errorCode: 'cancelled' });
   }, []);
 
   const generateDraft = useCallback(async (draft: Draft, replaceUserText = false, captured?: Blob) => {
@@ -343,7 +343,7 @@ export function useController({
         .then(
           (outcome) => {
             // Cancelled: nothing changes. Otherwise (hand-off, or a share call that never
-            // came back) the user is asked to confirm; "saved" is never assumed.
+            // came back) record handoff only; "saved" is never assumed.
             if (outcome !== "cancelled") dispatch({ type: "saveHandedOff", draftId, mediaId: media.id });
           },
           () => dispatch({ type: "saveFailed", draftId, mediaId: media.id }),

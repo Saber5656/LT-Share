@@ -1,6 +1,28 @@
 import {test,expect,type Page,type Route} from '@playwright/test';
 const image='tests/fixtures/lt-photo.jpg';
 const body=(page:Page)=>page.getByRole('textbox',{name:'投稿文',exact:true});
+
+for (const [status,message] of [[422,'内容を読み取れませんでした'],[401,'ログインの確認が必要です'],[504,'要約に時間がかかっています']] as const) {
+ test(`actionable failure ${status} retains the original`,async({page})=>{
+  await page.route('**/api/summary',r=>r.fulfill({status,json:{code:'error'}}));
+  await start(page);await page.getByTestId('pick-photo').setInputFiles(image);
+  await expect(page.getByRole('alert')).toContainText(message);
+  await expect(page.getByRole('img',{name:'記録した写真'})).toBeVisible();
+  await body(page).fill('自分の感想');await expect(body(page)).toHaveValue('自分の感想');
+ });
+}
+
+test('explicit cancellation is neutral and still allows generating again',async({page})=>{
+ let pending:Route|undefined;
+ await page.route('**/api/summary',r=>{pending=r;});
+ await start(page);await page.getByTestId('pick-photo').setInputFiles(image);
+ await expect.poll(()=>!!pending).toBe(true);
+ await page.getByRole('button',{name:'生成を中止'}).click();
+ await expect(page.getByText('生成を中止しました。記録と入力した本文は残っています。',{exact:true})).toBeVisible();
+ await expect(page.getByRole('alert')).toHaveCount(0);
+ await expect(page.getByRole('button',{name:'投稿文をつくる',exact:true})).toBeEnabled();
+ await pending!.abort().catch(()=>{});
+});
 async function start(page:Page,available=true){
  await page.addInitScript(()=>localStorage.setItem('lt-share:welcome-seen','1'));
  await page.route('**/api/ai/status',r=>r.fulfill({json:{available,provider:'cloudflare',model:'vision'}}));

@@ -1,5 +1,5 @@
 import {timingSafeEqual} from 'node:crypto';
-import {MODEL, IMAGE_LIMIT, PROMPT, json, error, boundedBytes, imageMime, base64} from './ai-worker.mjs';
+import {MODEL, IMAGE_LIMIT, parseMaxCharacters, summaryPrompt, json, error, boundedBytes, imageMime, base64} from './ai-worker.mjs';
 
 // Only the authenticated Sites server has this secret. No browser/API key distribution.
 function authenticated(request, secret) {
@@ -24,6 +24,8 @@ export function createCloudflareWorker({timeoutMs=22000}={}) {
     if (!secret || env.LT_AI_FREE_TIER_CONFIRMED !== 'true' || !env.AI) return error(503,'unavailable');
     if (!authenticated(request, secret)) return error(401,'unauthenticated');
     if (path === '/health') return json({available:true});
+    const maxCharacters = parseMaxCharacters(request.headers.get('X-LT-Summary-Max-Characters'));
+    if (maxCharacters === null) return error(400,'invalid_max_characters');
     let bytes;
     try { bytes = await boundedBytes(request.body, IMAGE_LIMIT); }
     catch (cause) { return error(cause instanceof RangeError ? 413 : 400,'invalid_image'); }
@@ -42,8 +44,8 @@ export function createCloudflareWorker({timeoutMs=22000}={}) {
         reasoning_effort:'low',
         chat_template_kwargs:{enable_thinking:false},
         messages:[
-          {role:'system',content:PROMPT},
-          {role:'user',content:[{type:'text',text:'画像で読める機能・製品名をもとに、用途への期待や面白さが伝わる短い感想文を作ってください。複数場面なら全体を確認してください。'},{type:'image_url',image_url:{url:`data:${mime};base64,${base64(bytes)}`}}]}
+          {role:'system',content:summaryPrompt(maxCharacters)},
+          {role:'user',content:[{type:'text',text:`画像で読める機能・製品名をもとに、最大${maxCharacters}文字で用途への期待や面白さが伝わる短い感想文を作ってください。複数場面なら全体を確認してください。`},{type:'image_url',image_url:{url:`data:${mime};base64,${base64(bytes)}`}}]}
         ]
       };
       const response = await Promise.race([
@@ -54,10 +56,11 @@ export function createCloudflareWorker({timeoutMs=22000}={}) {
       if (typeof content !== 'string' || content.length > 16384) return error(502,'invalid_result');
       let value;
       try { value = JSON.parse(content); } catch { return error(502,'invalid_result'); }
-      if (!value || typeof value.summary !== 'string' || typeof value.readable !== 'boolean' || Array.from(value.summary).length > 140) return error(502,'invalid_result');
+      if (!value || typeof value.summary !== 'string' || typeof value.readable !== 'boolean') return error(502,'invalid_result');
       if (!value.readable) return error(422,'unreadable');
       const text = value.summary.trim();
-      return text ? json({text}) : error(502,'invalid_result');
+      // Reject standalone tags/mentions; preserve names such as C# and F#.
+      return text && Array.from(text).length <= maxCharacters && !/(?:^|\s)[#＃@＠][\p{L}\p{N}_]+/u.test(text) ? json({text,maxCharacters}) : error(502,'invalid_result');
     } catch (cause) { return timedOut ? error(504,'timeout') : providerError(cause); }
     finally {clearTimeout(timer);}
   }};
