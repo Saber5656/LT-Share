@@ -15,6 +15,7 @@ export default defineConfig({
   use: {
     baseURL: origin,
     browserName: "chromium",
+    channel: process.env.LT_E2E_CHANNEL === "chrome" ? "chrome" : undefined,
     viewport: { width: 390, height: 844 },
     isMobile: true,
     hasTouch: true,
