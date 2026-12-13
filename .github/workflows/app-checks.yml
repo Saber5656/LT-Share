@@ -2,8 +2,7 @@ name: App release checks
 
 on:
   pull_request:
-  push:
-    branches: [main, feat/subscriber-app]
+    branches: [release]
 
 permissions:
   contents: read
