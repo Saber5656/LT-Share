@@ -10,7 +10,7 @@ function authenticated(request, secret) {
 function providerError(cause) {
   // Workers AI reports documented numeric error codes in its thrown errors.
   const message = String(cause?.message ?? '');
-  if (/\b(3036|3040)\b/.test(message)) return error(429,'quota');
+  if (cause?.status === 429 || /\b(3036|3040)\b/.test(message)) return error(429,'quota');
   if (/\b(5035|5018|3023|3041)\b/.test(message)) return error(503,'unavailable');
   if (/\b(3007|3008)\b/.test(message)) return error(504,'timeout');
   return error(502,'provider_error');
@@ -23,7 +23,7 @@ export function createCloudflareWorker({timeoutMs=22000}={}) {
     const secret = typeof env.LT_AI_SERVICE_TOKEN === 'string' ? env.LT_AI_SERVICE_TOKEN.trim() : '';
     if (!secret || env.LT_AI_FREE_TIER_CONFIRMED !== 'true' || !env.AI) return error(503,'unavailable');
     if (!authenticated(request, secret)) return error(401,'unauthenticated');
-    if (path === '/health') return json({available:true});
+    if (path === '/health') return json({available:true,model:MODEL,version:1});
     const maxCharacters = parseMaxCharacters(request.headers.get('X-LT-Summary-Max-Characters'));
     if (maxCharacters === null) return error(400,'invalid_max_characters');
     let bytes;
@@ -45,7 +45,7 @@ export function createCloudflareWorker({timeoutMs=22000}={}) {
         chat_template_kwargs:{enable_thinking:false},
         messages:[
           {role:'system',content:summaryPrompt(maxCharacters)},
-          {role:'user',content:[{type:'text',text:`画像で読める機能・製品名をもとに、最大${maxCharacters}文字で用途への期待や面白さが伝わる短い感想文を作ってください。複数場面なら全体を確認してください。`},{type:'image_url',image_url:{url:`data:${mime};base64,${base64(bytes)}`}}]}
+          {role:'user',content:[{type:'text',text:`画像から確認できる内容をもとに、最大${maxCharacters}文字で感想を書いてください。複数場面なら全体を確認してください。`},{type:'image_url',image_url:{url:`data:${mime};base64,${base64(bytes)}`}}]}
         ]
       };
       const response = await Promise.race([

@@ -126,3 +126,31 @@ test('staged rollout preserves legacy output and identifies applied budgets',asy
  const bad=fixture(()=>result({text:'短い感想',maxCharacters:40}));
  assert.equal((await bad.worker.fetch(request({maxCharacters:60}),env)).status,502);
 });
+
+test('status reports upstream model and version, and labels legacy health without guessing its model',async()=>{
+ const request=new Request('https://lt.example/api/ai/status');
+ for(const [health,metadata] of [
+  [{available:true,model:'@cf/example/vision-model',version:2,extra:'private'},{model:'@cf/example/vision-model',upstreamVersion:2}],
+  [{available:true},{upstreamVersion:'legacy'}],
+  [{available:true,model:'private user data',version:'private'},{upstreamVersion:'legacy'}],
+  [{available:true,model:'private user data',version:2},{upstreamVersion:2}],
+  [{available:false,model:'@cf/example/vision-model',version:2},{}]
+ ]){
+  const {worker,calls}=fixture(()=>Response.json(health));
+  assert.deepEqual(await (await worker.fetch(request,env)).json(),{
+   available:health.available,provider:'cloudflare',reason:health.available?null:'connection_failed',...metadata
+  });
+  assert.equal(calls.length,1);
+ }
+});
+
+test('neither bridge route contacts upstream without explicit free-tier confirmation',async()=>{
+ const {worker,calls}=fixture();
+ for(const flag of [undefined,false,true,'false','TRUE',' true ']){
+  const config={...env,LT_AI_FREE_TIER_CONFIRMED:flag};
+  const status=await worker.fetch(new Request('https://lt.example/api/ai/status'),config);
+  assert.equal((await status.json()).reason,'free_tier_not_confirmed');
+  assert.equal((await worker.fetch(request(),config)).status,503);
+ }
+ assert.equal(calls.length,0);
+});
