@@ -3,7 +3,7 @@ async function start(page:Page){
  await page.addInitScript(()=>localStorage.setItem('lt-share:welcome-seen','1'));
  await page.route('**/api/ai/status',r=>r.fulfill({json:{available:true,provider:'cloudflare',model:'vision'}}));
  await page.goto('/');
- await expect(page.getByRole('button',{name:'接続を再確認'})).toBeVisible();
+ await expect(page.locator('.auto-summary-setting')).toHaveAttribute('data-connection','ready');
 }
 async function clip(page:Page,blackOnly=false){
  const bytes=await page.evaluate(async blackOnly=>{
@@ -13,7 +13,8 @@ async function clip(page:Page,blackOnly=false){
   recorder.ondataavailable=e=>chunks.push(e.data);
   const done=new Promise<void>(resolve=>{recorder.onstop=()=>resolve();});
   recorder.start();
-  for(const [color,delay] of [['black',1200],[blackOnly?'black':'lime',850],[blackOnly?'black':'yellow',850]] as const){
+  // The 325 ms slide falls between the old start, middle, and end samples.
+  for(const [color,delay] of [['black',950],[blackOnly?'black':'lime',325],['black',675],[blackOnly?'black':'yellow',950]] as const){
    ctx.fillStyle=color;ctx.fillRect(0,0,320,180);
    const draw=setInterval(()=>ctx.fillRect(0,0,320,180),50);
    await new Promise(resolve=>setTimeout(resolve,delay));clearInterval(draw);
@@ -23,7 +24,7 @@ async function clip(page:Page,blackOnly=false){
  },blackOnly);
  return {name:'black-then-slides.webm',mimeType:'video/webm',buffer:Buffer.from(bytes)};
 }
-test('video starting black sends later and end slides in one bounded JPEG',async({page})=>{
+test('video starting black sends a brief between-anchor slide and the end slide in one bounded JPEG',async({page})=>{
  let uploaded:Buffer|undefined;
  await page.route('**/api/summary',async r=>{
   const form=await new Request('https://test.invalid',{method:'POST',headers:{'content-type':r.request().headers()['content-type']!},body:new Uint8Array(r.request().postDataBuffer()!)}).formData();
@@ -74,4 +75,35 @@ test('cancel during video loading never uploads and keeps manual text',async({pa
  await page.getByRole('textbox',{name:'投稿文',exact:true}).fill('手入力');
  await expect(page.getByRole('button',{name:'生成を中止'})).toBeHidden();
  await expect(page.getByRole('textbox',{name:'投稿文',exact:true})).toHaveValue('手入力');expect(requests).toBe(0);
+});
+
+test('same layout and changing small text keep time-spaced frames',async({page})=>{
+ await start(page);
+ const bytes=await page.evaluate(async()=>{
+  const canvas=document.createElement('canvas');canvas.width=320;canvas.height=180;
+  const ctx=canvas.getContext('2d')!,stream=canvas.captureStream(15);
+  const rec=new MediaRecorder(stream,{mimeType:'video/webm'}),chunks:Blob[]=[];
+  rec.ondataavailable=e=>chunks.push(e.data);
+  const done=new Promise<void>(resolve=>{rec.onstop=()=>resolve()});rec.start();
+  for(const word of ['A','B','C']){
+   for(let n=0;n<7;n++){
+    ctx.fillStyle='white';ctx.fillRect(0,0,320,180);ctx.fillStyle='black';
+    ctx.font='14px sans-serif';ctx.fillText('Demo '+word,30,50);
+    await new Promise(resolve=>setTimeout(resolve,80));
+   }
+  }
+  rec.stop();await done;stream.getTracks().forEach(t=>t.stop());
+  return Array.from(new Uint8Array(await new Blob(chunks).arrayBuffer()));
+ });
+ let width=0;
+ await page.route('**/api/summary',async r=>{
+  const form=await new Request('https://test.invalid',{method:'POST',headers:{'content-type':r.request().headers()['content-type']!},body:new Uint8Array(r.request().postDataBuffer()!)}).formData();
+  width=await page.evaluate(async data=>{
+   const img=await createImageBitmap(new Blob([new Uint8Array(data)]));const w=img.width;img.close();return w;
+  },Array.from(new Uint8Array(await (form.get('image') as File).arrayBuffer())));
+  await r.fulfill({json:{text:'同じ背景'}});
+ });
+ await page.getByTestId('pick-video').setInputFiles({name:'clip.webm',mimeType:'video/webm',buffer:Buffer.from(bytes)});
+ await expect(page.getByRole('textbox',{name:'投稿文',exact:true})).toHaveValue('同じ背景');
+ expect(width).toBe(320*3);
 });

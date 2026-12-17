@@ -60,9 +60,8 @@ export function useNavigation(initial: Route, isKnownDraft: (id: string) => bool
   isKnownRef.current = isKnownDraft;
 
   const [entry, setEntry] = useState<NavEntry>(() => {
-    // A reload restores the screen, but never an open sheet.
-    const restored = parse(window.history.state, isKnownDraft);
-    return restored ? { ...restored, sheetDraftId: null } : { route: initial, sheetDraftId: null, depth: 0 };
+    // Draft IDs are valid only for this document. Never restore an old detail or sheet.
+    return {route:initial, sheetDraftId:null, depth:0};
   });
   const entryRef = useRef(entry);
 

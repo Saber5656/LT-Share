@@ -11,8 +11,6 @@ export async function runGeneration({
   tags,
   dispatch,
   mediaId,
-  replaceUserText = false,
-  alreadyStarted = false,
 }: {
   provider: AiProvider;
   draftId: string;
@@ -20,11 +18,9 @@ export async function runGeneration({
   tags: string[];
   dispatch: (action: DraftAction) => void;
   mediaId?: string;
-  replaceUserText?: boolean;
-  alreadyStarted?: boolean;
 }): Promise<void> {
   const target = mediaId ? { draftId, mediaId } : { draftId };
-  if (!alreadyStarted) dispatch({ type: "generateStart", ...target, ...(replaceUserText ? { replaceUserText: true } : {}) });
+  dispatch({ type: "generateStart", ...target });
   try {
     const maxCharacters = summaryCharacterBudget(tags);
     if (maxCharacters < 20) throw new AiRequestError('budget');

@@ -22,7 +22,7 @@ async function start(page: Page) {
     return route.fulfill({json:{text:`ライブラリ要約${summaries.length}`}});
   });
   await page.goto('/');
-  await expect(page.getByText('要約サーバーに接続しました。', {exact:true})).toBeVisible();
+  await expect(page.locator('.auto-summary-setting')).toHaveAttribute('data-connection','ready');
   return summaries;
 }
 
@@ -35,13 +35,13 @@ async function openLibrary(page: Page): Promise<FileChooser> {
   return chooser;
 }
 
-async function captureAfter(page: Page, state: 'empty' | 'saved-photo') {
+async function captureAfter(page: Page, state: 'empty' | 'cleared-photo') {
   if (process.env.LT_LIBRARY_AFTER !== '1') return;
   await page.setViewportSize({width:390, height:844});
   await page.evaluate(() => window.scrollTo({top:0, behavior:'instant'}));
   await page.screenshot({path:`/tmp/lt-share-library-after-${state}-full.png`, fullPage:true});
   await page.screenshot({path:`/tmp/lt-share-library-after-${state}-viewport.png`});
-  if (state === 'saved-photo') {
+  if (state === 'cleared-photo') {
     await page.evaluate(() => window.scrollTo({top:document.documentElement.scrollHeight, behavior:'instant'}));
     await page.screenshot({path:'/tmp/lt-share-library-after-saved-photo-bottom-viewport.png'});
   }
@@ -152,21 +152,19 @@ test('same library file can be selected again without confirmation', async ({pag
   expect(requests).toHaveLength(2);
 });
 
-test('library import uses no share or download and the original survives reload', async ({page}) => {
+test('library import uses no share or download and releases the original on reload', async ({page}) => {
   const requests=await start(page);
   let downloads=0; page.on('download',()=>downloads++);
   await choosePhoto(page);
   await expect(body(page)).toHaveValue('ライブラリ要約1');
   expect(await page.evaluate(()=>(window as unknown as {libraryShareCalls:number}).libraryShareCalls)).toBe(0);
   expect(downloads).toBe(0);
-  // Wait past the controller's 250ms persistence debounce before restoring the page.
-  await page.waitForTimeout(500);
   await page.reload();
-  await expect(page.getByRole('img',{name:'記録した写真'})).toBeVisible();
-  await expect(body(page)).toHaveValue('ライブラリ要約1');
+  await expect(page.getByRole('img',{name:'記録した写真'})).toHaveCount(0);
+  await expect(body(page)).toHaveValue('');
   await expect(page.getByRole('dialog')).toHaveCount(0);
   expect(requests).toHaveLength(1);
-  await captureAfter(page, 'saved-photo');
+  await captureAfter(page, 'cleared-photo');
 });
 
 test('library original can be posted and archived without a save confirmation', async ({page}) => {
@@ -184,7 +182,7 @@ test('library original can be posted and archived without a save confirmation', 
   await expect(page.getByText('2本目の投稿案',{exact:true})).toBeVisible();
   await expect(page.locator('.tag-chip')).toHaveText(['#LibraryLT']);
   await expect(body(page)).toHaveValue('');
-  await page.getByRole('button',{name:/保存した投稿案 1/}).click();
+  await page.getByRole('button',{name:/下書き 1/}).click();
   await expect(page.getByTestId('draft-row')).toHaveCount(1);
   await expect(page.getByTestId('draft-row')).toContainText('ライブラリ要約1');
   await expect(page.getByTestId('draft-row')).toContainText('#LibraryLT');

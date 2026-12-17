@@ -68,3 +68,57 @@ for(const stage of ['load','seek','encode'] as const)test(`abort during ${stage}
  await reached;controller.abort();await rejected;
  assert.equal(revoked,1);assert.equal(removed,1);assert.equal(listeners,0);
 });
+
+for (const localChange of [false,true]) test(`contact sheet keeps a brief scene and drops repeats, localized=${localChange}`, async (t) => {
+ const labels: string[] = [];
+ let seeks = 0;
+ class Video extends EventTarget {
+  duration = 10;
+  videoWidth = 20;
+  videoHeight = 20;
+  time = 0;
+  get currentTime() { return this.time; }
+  set currentTime(time: number) {
+   this.time = time;
+   seeks++;
+   queueMicrotask(() => this.dispatchEvent(new Event('seeked')));
+  }
+  set src(_value: string) { queueMicrotask(() => this.dispatchEvent(new Event('loadeddata'))); }
+  removeAttribute() {}
+  pause() {}
+  load() {}
+ }
+ const saved = ['HTMLVideoElement', 'document'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
+ t.after(() => {
+  for (const [key, descriptor] of saved) {
+   if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+   else Reflect.deleteProperty(globalThis, key);
+  }
+ });
+ Object.defineProperty(globalThis, 'HTMLVideoElement', { configurable: true, value: Video });
+ Object.defineProperty(globalThis, 'document', { configurable: true, value: {
+  createElement: (tag: string) => {
+   if (tag === 'video') return new Video();
+   let shade = 0;
+   return {
+    getContext: () => ({
+     drawImage(source: unknown) {
+      if (source instanceof Video) shade = source.time >= 2.4 && source.time < 2.6 ? 180 : 60;
+     },
+     fillRect() {},
+     fillText(label: string) { labels.push(label); },
+     getImageData: () => {
+      const data=pixels(localChange ? 60 : shade);
+      if (localChange && shade===180) data.fill(255,0,4*4);
+      return {data};
+     },
+    }),
+    toBlob: (callback: (blob: Blob) => void) => callback(new Blob(['sheet'], { type: 'image/jpeg' })),
+   };
+  },
+ } });
+ const result = await summary.prepareSummaryImage(new Blob(['video'], { type: 'video/webm' }));
+ assert.equal(result.type, 'image/jpeg');
+ assert.deepEqual(labels, ['1  0:00.0', '2  0:02.4']);
+ assert.ok(seeks <= 8);
+});

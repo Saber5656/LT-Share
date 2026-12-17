@@ -111,7 +111,7 @@ test("nextDraft uses the id it is given, so two tabs can never mint the same dra
   assert.equal(draftReducer(stateWithDraft(), { type: "nextDraft" }).current.id, "d4");
 });
 
-test("createDraftId makes unique ids that the counter-based restore logic ignores", () => {
+test("createDraftId makes unique ids for page navigation", () => {
   const ids = new Set(Array.from({ length: 200 }, () => createDraftId()));
   assert.equal(ids.size, 200);
   for (const id of ids) assert.match(id, /^d-[0-9a-z-]{8,}$/i);
@@ -203,7 +203,7 @@ test("a captured photo starts as not saved on the device", () => {
   assert.equal(state.current.body, "本文");
 });
 
-test("mediaCaptured replaces the draft's media and resets generation but keeps the body", () => {
+test("mediaCaptured replaces the draft's media and resets the old generation and body", () => {
   const generated = stateWithDraft({ generation: "done" });
   const state = draftReducer(generated, {
     type: "mediaCaptured",
@@ -212,7 +212,8 @@ test("mediaCaptured replaces the draft's media and resets generation but keeps t
   });
 
   assert.equal(state.current.generation, "idle");
-  assert.equal(state.current.body, "本文");
+  assert.equal(state.current.body, "");
+  assert.equal(state.history[0]?.body, "本文");
   assert.equal(state.current.media?.id, "m2");
   assert.equal(state.current.media?.kind, "video");
 });
@@ -269,10 +270,10 @@ test("save results for a replaced media are ignored", () => {
   assert.equal(draftReducer(state, { type: "saveFailed", draftId: "d3", mediaId: "m1" }), state);
 });
 
-/* ---------- generation (kept for a future AI provider) ---------- */
+/* ---------- generation ---------- */
 
 test("a late AI result lands on its own draft, not the new one", () => {
-  let state = stateWithDraft();
+  let state = stateWithDraft({body:""});
   state = draftReducer(state, { type: "generateStart", draftId: "d3" });
   state = draftReducer(state, { type: "nextDraft" });
   state = draftReducer(state, { type: "generateDone", draftId: "d3", text: "生成結果" });
@@ -282,7 +283,7 @@ test("a late AI result lands on its own draft, not the new one", () => {
   assert.equal(state.current.body, "");
 });
 
-test("generated text replaces AI text but never a body the user edited", () => {
+test("generated text fills an empty draft and protects later edits", () => {
   let state = draftReducer(stateWithDraft({ body: "" }), { type: "generateDone", draftId: "d3", text: "生成A" });
   assert.equal(state.current.body, "生成A");
   assert.equal(state.current.bodySource, "ai");
@@ -336,13 +337,14 @@ test('AI results from a replaced photo cannot change the new photo draft', () =>
   assert.equal(next.current.body, state.current.body);
   assert.equal(next.current.generation, state.current.generation);
 });
-test('explicit regeneration replaces old text but preserves edits made during the request', () => {
+test('regeneration offers a candidate and protects edits before and during generation', () => {
   let state = stateWithDraft({body:'old edit',bodySource:'user'});
-  state = draftReducer(state,{type:'generateStart',draftId:'d3',replaceUserText:true});
+  state = draftReducer(state,{type:'generateStart',draftId:'d3'});
   assert.equal(state.current.body,'old edit');
   state = draftReducer(state,{type:'generateDone',draftId:'d3',text:'new AI'});
-  assert.equal(state.current.body,'new AI');
-  state = draftReducer(state,{type:'generateStart',draftId:'d3',replaceUserText:true});
+  assert.equal(state.current.body,'old edit');
+  assert.equal(state.current.suggestion,'new AI');
+  state = draftReducer(state,{type:'generateStart',draftId:'d3'});
   state = draftReducer(state,{type:'setBody',body:'newer user edit'});
   state = draftReducer(state,{type:'generateDone',draftId:'d3',text:'late AI'});
   assert.equal(state.current.body,'newer user edit');
@@ -359,7 +361,7 @@ test('clearing the field while generation waits is an edit and stays empty',()=>
 test('cancelled regeneration preserves the original manual-text protection', () => {
   let state = stateWithDraft({body:'残す手入力',bodySource:'user'});
   const draftId = state.current.id;
-  state = draftReducer(state,{type:'generateStart',draftId,replaceUserText:true});
+  state = draftReducer(state,{type:'generateStart',draftId});
   state = draftReducer(state,{type:'generateFailed',draftId,reason:'failed'});
   assert.equal(state.current.bodySource,'user');
   state = draftReducer(state,{type:'generateStart',draftId});

@@ -26,7 +26,7 @@ test('release journey retains hashtags and developer choice without layout overf
  await page.getByRole('button',{name:'次の投稿へ'}).click();
  await expect(page.getByRole('textbox',{name:'投稿文',exact:true})).toHaveValue('');
  await expect(page.getByRole('switch',{name:'開発者をポストに含める'})).toHaveAttribute('aria-checked','true');
- await page.getByRole('button',{name:/保存した投稿案 1/}).click();
+ await page.getByRole('button',{name:/下書き 1/}).click();
  await expect(page.getByTestId('draft-row')).toContainText(post);
  await shot(page,'04-history');
 });
@@ -41,7 +41,7 @@ test('cancelled generation remains neutral in history and can be retried',async(
  await page.getByRole('button',{name:'生成を中止'}).click();
  await pending!.abort().catch(()=>{});
  await page.getByRole('button',{name:'次の投稿へ'}).click();
- await page.getByRole('button',{name:/保存した投稿案 1/}).click();
+ await page.getByRole('button',{name:/下書き 1/}).click();
  await expect(page.getByTestId('draft-row')).toContainText('生成を中止しました');
  await page.getByTestId('draft-row').click();
  await expect(page.getByRole('alert')).toHaveCount(0);
@@ -49,6 +49,6 @@ test('cancelled generation remains neutral in history and can be retried',async(
  await page.unroute('**/api/summary');
  await page.route('**/api/summary',r=>r.fulfill({json:{text:post,budgetApplied:true}}));
  await page.getByRole('button',{name:'投稿文をつくる',exact:true}).click();
- await expect(page.getByLabel('保存した投稿案の本文')).toContainText(post);
+ await expect(page.getByRole('textbox',{name:'投稿文',exact:true})).toHaveValue(post);
  await expect(page.getByRole('button',{name:'もう一度ポスト確認'})).toBeEnabled();
 });

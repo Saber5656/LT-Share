@@ -1,6 +1,6 @@
 // Draft state for LT Share. Pure logic only: no DOM, storage or network.
 // Ported from the approved screen mock (mock/src/lib/draft.ts) and extended with
-// legacy device-export states and persistence-friendly fields (6.2).
+// legacy device-export states and page-scoped drafts.
 
 import type { AiErrorCode } from './aiErrors.ts';
 export type MediaKind = "photo" | "video";
@@ -9,13 +9,14 @@ export type MediaKind = "photo" | "video";
 // "confirming" legacy name: an export was handed off; no confirmation is requested
 // "saved"      the user confirmed the file is in the photo library / gallery
 // "failed"     the share/download call threw; retry or fall back to a download
-// Legacy confirmations remain readable for old drafts; new UI does not request them.
+// The reducer accepts confirmation actions for compatibility. The UI never assumes success.
 export type SaveStatus = "unsaved" | "confirming" | "saved" | "failed";
-export type Generation = "idle" | "generating" | "done" | "failed" | "quota";
+export type Generation = "queued" | "idle" | "generating" | "done" | "failed" | "quota";
 export type BodySource = "none" | "ai" | "user";
 
 export type Media = {
-  // Key of the Blob in the media store; the Blob itself is not part of the draft.
+  // Kept only in this page. No storage, serialization or server-side history.
+  file?: File;
   id: string;
   kind: MediaKind;
   mime: string;
@@ -36,8 +37,12 @@ export type Draft = {
   tags: string[];
   body: string;
   bodySource: BodySource;
-  // Replacement permission belongs only to the current generation, never the text.
-  generationReplacesUserText?: boolean;
+  suggestion?: string;
+  previousBody?: Pick<Draft, "body" | "bodySource" | "generatedFrom">;
+  generatedFrom?: string;
+  shared?: boolean;
+  queueNumber?: number;
+  manualRequest?: boolean;
   media: Media | null;
   includeDeveloper: boolean;
   generation: Generation;
@@ -60,20 +65,23 @@ export type DraftAction =
   | { type: "saveConfirmed"; draftId: string; mediaId: string }
   | { type: "saveDeclined"; draftId: string; mediaId: string }
   | { type: "saveFailed"; draftId: string; mediaId: string }
-  | { type: "generateStart"; draftId: string; mediaId?: string; replaceUserText?: boolean }
+  | { type: "generateStart"; draftId: string; mediaId?: string }
   | { type: "generateDone"; draftId: string; mediaId?: string; text: string }
   | { type: "generateFailed"; draftId: string; mediaId?: string; reason: "failed" | "quota"; errorCode?: AiErrorCode }
-  | { type: "setBody"; body: string }
+  | { type: "enqueue"; draftId: string; queueNumber: number; manual: boolean }
+  | { type: "setBody"; draftId?: string; body: string }
+  | { type: "acceptSuggestion" | "discardSuggestion" | "undoSuggestion" | "shared"; draftId: string }
+  | { type: "deleteDraft"; draftId: string }
+  | { type: "clearHistory" }
   | { type: "setIncludeDeveloper"; value: boolean }
   | { type: "openedInX"; draftId: string }
   // `id` should be a createDraftId(); the counter-based fallback exists for tests and old data.
-  | { type: "nextDraft"; now?: number; id?: string };
+  | { type: "nextDraft"; now?: number; id?: string; discard?: boolean };
 
 export const X_POST_LIMIT = 280;
 export const DEVELOPER_LABEL = "開発者：";
 
-// Collision-safe draft id. Earlier versions used "d1", "d2", ...; those still restore
-// fine (restoreState only reads the number from ids of that exact shape).
+// Avoid reusing an ID from a previous document in the browser history.
 export function createDraftId(): string {
   const random = globalThis.crypto;
   const suffix =
@@ -223,14 +231,23 @@ function updateMediaStatus(
   return updateDraft(state, draftId, (d) => ({ ...d, media: { ...media, saveStatus: status } }));
 }
 
+export function isPending(draft: Draft) {
+  return draft.generation === "queued" || draft.generation === "generating";
+}
+
+export function canShareDraft(draft: Draft) {
+  return !!draft.body.trim() && !isPending(draft) &&
+    (draft.bodySource !== "ai" || draft.generatedFrom === draft.media?.id);
+}
+
 export function isEmptyDraft(draft: Draft): boolean {
   return draft.media === null && draft.body.trim().length === 0;
 }
 
 export type NextDraftBlocker = "empty";
 
-// Device-save status is retained for legacy persistence, but does not block moving on.
-// Capture and storage writes are protected by the app controller.
+// An optional device export does not block moving on.
+// Page-local captures do not wait for a browser storage write.
 export function nextDraftBlocker(draft: Draft): NextDraftBlocker | null {
   return isEmptyDraft(draft) ? "empty" : null;
 }
@@ -242,23 +259,28 @@ export function canMoveToNextDraft(draft: Draft): boolean {
 export function draftReducer(state: DraftState, action: DraftAction): DraftState {
   switch (action.type) {
     case "addTags":
-      return { ...state, current: { ...state.current, tags: addTags(state.current.tags, action.input) } };
+      return { ...state, current: { ...state.current, shared: false, openedInX: false, tags: addTags(state.current.tags, action.input) } };
     case "removeTag":
       return {
         ...state,
-        current: { ...state.current, tags: state.current.tags.filter((tag) => tag !== action.tag) },
+        current: { ...state.current, shared: false, openedInX: false, tags: state.current.tags.filter((tag) => tag !== action.tag) },
       };
-    case "mediaCaptured":
+    case "mediaCaptured": {
       if (state.current.id !== action.draftId) return state;
-      // A replacement never deletes the only copy made by the in-app camera.
+      const replaced = state.current.media && state.current.media.id !== action.media.id;
       // Keep the previous variant in history without another confirmation step.
       return {
         ...state,
-        history: state.current.media && state.current.media.id !== action.media.id
-          ? [...state.history, { ...state.current, id: `${state.current.id}:media:${state.current.media.id}`, generation: state.current.generation === "generating" ? "idle" : state.current.generation }]
+        history: replaced
+          ? [...state.history, { ...state.current, id: state.current.media!.id,
+              generation: isPending(state.current) ? "idle" : state.current.generation }]
           : state.history,
-        current: { ...state.current, media: action.media, generation: "idle", generationError: undefined, generationReplacesUserText: false },
+        current: { ...state.current, media: action.media, generation: "idle", generationError: undefined,
+          suggestion: undefined, previousBody: undefined, generatedFrom: undefined,
+          openedInX: false, shared: false,
+          ...(replaced ? { body: "", bodySource: "none" as const } : {}) },
       };
+    }
     case "saveHandedOff":
       return updateMediaStatus(state, action.draftId, action.mediaId, (status) =>
         status === "saved" ? status : "confirming",
@@ -275,24 +297,53 @@ export function draftReducer(state: DraftState, action: DraftAction): DraftState
       return updateMediaStatus(state, action.draftId, action.mediaId, (status) =>
         status === "saved" ? status : "failed",
       );
+    case "enqueue":
+      return updateDraft(state, action.draftId, draft => ({
+        ...draft, generation: "queued", generationError: undefined, queueNumber: action.queueNumber,
+        manualRequest: action.manual, suggestion: undefined,
+      }));
     case "generateStart":
-      return updateDraft(state, action.draftId, (draft) => action.mediaId && draft.media?.id !== action.mediaId ? draft : ({ ...draft, generationError: undefined, generationReplacesUserText: action.replaceUserText === true, generation: "generating" }));
+      return updateDraft(state, action.draftId, draft =>
+        action.mediaId && draft.media?.id !== action.mediaId ? draft :
+        { ...draft, generationError: undefined, generation: "generating" });
     case "generateDone":
-      // NFR-02: never overwrite text the user wrote or edited.
-      return updateDraft(state, action.draftId, (draft) =>
-        action.mediaId && draft.media?.id !== action.mediaId ? draft : draft.bodySource === "user" && !draft.generationReplacesUserText
-          ? { ...draft, generation: "done", generationReplacesUserText: false }
-          : { ...draft, body: action.text, bodySource: "ai", generation: "done", generationReplacesUserText: false },
-      );
+      return updateDraft(state, action.draftId, draft => {
+        if (action.mediaId && draft.media?.id !== action.mediaId) return draft;
+        const done = { ...draft, generation: "done" as const, generationError: undefined };
+        return draft.bodySource === "user" || !!draft.body.trim()
+          ? { ...done, suggestion: action.text }
+          : { ...done, body: action.text, bodySource: "ai", generatedFrom: draft.media?.id,
+              shared: false, openedInX: false, previousBody: undefined };
+      });
     case "generateFailed":
-      return updateDraft(state, action.draftId, (draft) => action.mediaId && draft.media?.id !== action.mediaId ? draft : ({ ...draft, generation: action.reason, generationError: action.errorCode, generationReplacesUserText: false }));
+      return updateDraft(state, action.draftId, draft =>
+        action.mediaId && draft.media?.id !== action.mediaId ? draft :
+        { ...draft, generation: action.reason, generationError: action.errorCode });
+    case "acceptSuggestion":
+      return updateDraft(state, action.draftId, draft => !draft.suggestion ? draft : ({
+        ...draft, body: draft.suggestion, bodySource: "ai",
+        previousBody: {body:draft.body, bodySource:draft.bodySource, generatedFrom:draft.generatedFrom},
+        generatedFrom: draft.media?.id, suggestion: undefined, shared: false, openedInX: false,
+      }));
+    case "discardSuggestion":
+      return updateDraft(state, action.draftId, draft => ({ ...draft, suggestion: undefined }));
+    case "undoSuggestion":
+      return updateDraft(state, action.draftId, draft => draft.previousBody === undefined ? draft :
+        { ...draft, ...draft.previousBody, previousBody: undefined, shared: false, openedInX: false });
     case "setBody":
-      return {
-        ...state,
-        current: { ...state.current, body: action.body, bodySource: "user", generationReplacesUserText: false },
-      };
+      return updateDraft(state, action.draftId ?? state.current.id, draft => ({
+        ...draft, body: action.body, bodySource: "user", generatedFrom: undefined,
+        previousBody: undefined, shared: false, openedInX: false,
+        ...(draft.generation === "queued" && !draft.manualRequest ? {generation: "idle" as const} : {}),
+      }));
+    case "shared":
+      return updateDraft(state, action.draftId, draft => ({ ...draft, shared: true }));
+    case "deleteDraft":
+      return { ...state, history: state.history.filter(draft => draft.id !== action.draftId) };
+    case "clearHistory":
+      return { ...state, history: [] };
     case "setIncludeDeveloper":
-      return { ...state, current: { ...state.current, includeDeveloper: action.value } };
+      return { ...state, current: { ...state.current, shared: false, openedInX: false, includeDeveloper: action.value } };
     case "openedInX":
       return updateDraft(state, action.draftId, (draft) => ({ ...draft, openedInX: true }));
     case "nextDraft": {
@@ -304,7 +355,7 @@ export function draftReducer(state: DraftState, action: DraftAction): DraftState
         now: action.now,
       });
       next.includeDeveloper = state.current.includeDeveloper;
-      return { current: next, history: [...state.history, state.current], nextId: state.nextId + 1 };
+      return { current: next, history: action.discard ? state.history : [...state.history, state.current], nextId: state.nextId + 1 };
     }
   }
 }

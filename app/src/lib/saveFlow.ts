@@ -3,9 +3,9 @@ import type { Media } from "./draft.ts";
 import { STUCK, browserEscapeEnv, settleOrEscape, type EscapeEnv } from "./settle.ts";
 
 // What happened to a "端末に保存" tap:
-//   handed-off  the share sheet closed normally or a download started: ask the user to confirm
+//   handed-off  the share sheet closed normally or a download started
 //   cancelled   the user dismissed the share sheet: nothing changes
-//   stuck       the share call never settled: ask the user instead of staying busy
+//   stuck       the share call never settled: allow retry without assuming success
 export type SaveOutcome = "handed-off" | "cancelled" | "stuck";
 
 export type StartedSave = { status: "started"; outcome: Promise<SaveOutcome> };

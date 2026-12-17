@@ -1170,6 +1170,7 @@ button:disabled {
   font-size: 15px;
   line-height: 1.45;
   animation: lt-toast-in 200ms ease-out;
+  pointer-events: none;
 }
 
 .toast span {
@@ -1177,6 +1178,7 @@ button:disabled {
 }
 
 .toast-action {
+  pointer-events: auto;
   flex: none;
   height: 40px;
   padding: 0 14px;
@@ -1225,3 +1227,42 @@ button:disabled {
 .camera-error { font-size: 14px; line-height: 1.6; }
 .camera-error p { margin: 0 0 10px; }
 .camera-shutter.is-recording { background: #b91c1c; }
+
+/* Keep the editable text near the selected slide on a phone. */
+.composer .step { padding-block: 12px; }
+.composer .draft-meta { min-height: 40px; padding-block: 2px; }
+.composer .step-head + * { margin-top: 8px; }
+.composer .media-frame { aspect-ratio: auto; height: clamp(132px, 20svh, 232px); }
+.media-frame img { object-fit: contain; }
+.composer .media-empty { aspect-ratio: auto; min-height: 136px; padding: 16px; }
+.composer .auto-summary-setting { border: 0; padding: 0; margin: 4px 0 10px; }
+.auto-summary-setting > .field-note { margin: 0 0 6px; font-size: 12px; }
+.auto-summary-label { font-size: 14px; }
+.generation-line, .body-actions, .media-actions {
+ display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
+}
+.media-actions { margin-top: 8px; align-items: flex-start; }
+.media-actions > * { flex: 1 1 130px; min-width: 0; margin: 0; }
+.media-actions .save-box { background: transparent; padding: 0; }
+.media-actions .small-button { min-height: 44px; width: 100%; }
+.body-actions .counter { margin: 0 0 0 auto; }
+.body-actions .over-note { flex-basis: 100%; }
+.body-field .inline-action, .handoff .inline-action { min-height: 44px; margin: 0; }
+.handoff .post-preview { margin-bottom: 8px; }
+.body-actions { margin-top: 8px; }
+.body-field .text-box { scroll-margin: 80px 0 155px; }
+.body-field .candidate { background: var(--lt-tint-2); border-radius: 10px; padding: 12px; margin-block: 12px; overflow-wrap:anywhere; }
+.candidate p { margin: 8px 0; }
+.candidate .text-button { width: auto; margin-left: 12px; }
+.session-info { font-size: 13px; color: var(--lt-muted); line-height: 1.4; margin: -2px 0 4px; }
+.danger { color: #a6251d; }
+.detail-note { overflow-wrap: anywhere; }
+.app-footer-inner:has(.text-button) { padding-top: 0; }
+.app-body:has(.app-footer-inner .text-button) .composer { padding-bottom: 150px; }
+.handoff .attach-note { grid-template-columns: 92px 1fr; }
+.handoff .attach-note :is(img,video) { width: 92px; height: 64px; object-fit: contain; }
+@media(max-width: 359px) {
+ .composer .step-head { flex-wrap: wrap; }
+ .record-controls { max-width: 100%; }
+ .media-actions .library-button { font-size: 13px; padding-inline: 4px; }
+}

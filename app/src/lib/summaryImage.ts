@@ -1,4 +1,4 @@
-/** A reduced copy for inference. The original remains untouched in device storage. */
+/** A reduced copy for inference. The original File stays with its draft. */
 export function fitSummaryImage(width: number, height: number): { width: number; height: number } {
   if (!(width > 0 && height > 0)) throw new Error('Invalid image size');
   const scale = Math.min(1, 1600 / Math.max(width, height));
@@ -69,6 +69,38 @@ function timestamp(seconds: number): string {
   return `${Math.floor(tenths / 600)}:${String(Math.floor(tenths / 10) % 60).padStart(2,'0')}.${tenths % 10}`;
 }
 
+function frameSignature(pixels: Uint8ClampedArray, width: number, height: number) {
+  const grid = 24;
+  const colors = new Uint8Array(grid * grid * 3);
+  let low = 255, high = 0;
+  for (let y = 0; y < grid; y++) {
+    for (let x = 0; x < grid; x++) {
+      const offset = (Math.floor((y + 0.5) * height / grid) * width + Math.floor((x + 0.5) * width / grid)) * 4;
+      const r = pixels[offset]!, g = pixels[offset + 1]!, b = pixels[offset + 2]!;
+      const sample = (y * grid + x) * 3;
+      colors[sample] = r; colors[sample + 1] = g; colors[sample + 2] = b;
+      const luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      low = Math.min(low, luminance); high = Math.max(high, luminance);
+    }
+  }
+  return { colors, contrast: high - low };
+}
+
+function colorDistance(first: Uint8Array, second: Uint8Array): number {
+  let total = 0;
+  for (let i = 0; i < first.length; i++) total += Math.abs(first[i]! - second[i]!);
+  return total / first.length;
+}
+
+// A coarse colour match alone cannot distinguish two snippets of code.
+// Fingerprint the decoded frame locally without retaining extra frame buffers.
+function frameFingerprint(pixels: Uint8ClampedArray) {
+  const rgba = new Uint32Array(pixels.buffer, pixels.byteOffset, pixels.byteLength / 4);
+  let hash = 2166136261;
+  for (let i = 0; i < rgba.length; i++) hash = Math.imul(hash ^ rgba[i]!, 16777619);
+  return hash;
+}
+
 async function videoSheet(video: HTMLVideoElement, signal: AbortSignal): Promise<Blob> {
   // MediaRecorder WebM often has no duration metadata. Seeking to its end lets
   // the decoder determine the real bound, without assuming it is a short clip.
@@ -86,19 +118,49 @@ async function videoSheet(video: HTMLVideoElement, signal: AbortSignal): Promise
   const ctx = context(sheet); ctx.fillStyle = '#fff'; ctx.fillRect(0,0,sheet.width,sheet.height);
   const frame = document.createElement('canvas'); frame.width = width; frame.height = height;
   const frameContext = context(frame);
+  const bestFrame = document.createElement('canvas'); bestFrame.width = width; bestFrame.height = height;
+  const bestContext = context(bestFrame);
+  const selected: Uint8Array[] = [];
+  const fingerprints = new Set<number>();
   let kept = 0;
-  for (const time of times) {
-    signal.throwIfAborted();
-    if (Math.abs(video.currentTime - time) > 0.001) {
-      await waitForMedia(video, 'seeked', () => { video.currentTime = time; }, signal);
+  // Probe between the original anchors, then keep at most one new scene per anchor.
+  for (const [index, anchor] of times.entries()) {
+    const probes = [anchor];
+    if (index > 0) {
+      const gap = anchor - times[index - 1]!;
+      probes.unshift(anchor - gap / 2);
+      if (video.duration <= 30) probes.splice(1, 0, anchor - gap / 4);
     }
-    frameContext.drawImage(video, 0, 0, width, height);
-    // Read the bounded thumbnail, retaining tiny highlights rather than using a dark mean alone.
-    if (isNearBlackFrame(frameContext.getImageData(0,0,width,height).data)) continue;
+    if (video.duration <= 30 && index + 1 < times.length) {
+      probes.push(anchor + (times[index + 1]! - anchor) / 4);
+    }
+    let best: { time: number; score: number; colors: Uint8Array; fingerprint: number } | undefined;
+    for (const time of probes) {
+      signal.throwIfAborted();
+      if (Math.abs(video.currentTime - time) > 0.001) {
+        await waitForMedia(video, 'seeked', () => { video.currentTime = time; }, signal);
+      }
+      frameContext.drawImage(video, 0, 0, width, height);
+      const pixels = frameContext.getImageData(0, 0, width, height).data;
+      if (isNearBlackFrame(pixels)) continue;
+      const { colors, contrast } = frameSignature(pixels, width, height);
+      const change = selected.reduce((closest, prior) => Math.min(closest, colorDistance(colors, prior)), 255);
+      // Compare every probe, including localized text changes between anchors.
+      // Coarse colours rank scenes but never exclude them.
+      const fingerprint = frameFingerprint(pixels);
+      if (fingerprints.has(fingerprint)) continue;
+      const score = Math.min(change, 40) + contrast / 32 - (time === anchor ? 0 : 1);
+      if (best && best.score >= score) continue;
+      best = { time, score, colors, fingerprint };
+      bestContext.drawImage(frame, 0, 0);
+    }
+    if (!best) continue;
     const x = (kept % columns) * width, y = Math.floor(kept / columns) * (height + labelHeight);
-    ctx.drawImage(frame,x,y);
+    ctx.drawImage(bestFrame, x, y);
     ctx.fillStyle = '#000'; ctx.font = '18px sans-serif';
-    ctx.fillText(`${kept + 1}  ${timestamp(time)}`,x + 8,y + height + 20);
+    ctx.fillText(`${kept + 1}  ${timestamp(best.time)}`, x + 8, y + height + 20);
+    selected.push(best.colors);
+    fingerprints.add(best.fingerprint);
     kept++;
   }
   if (!kept) throw new Error('No readable video frames');

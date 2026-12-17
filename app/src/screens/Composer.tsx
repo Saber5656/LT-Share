@@ -1,7 +1,6 @@
 import {aiFailureMessage} from '../lib/aiErrors.ts';
 import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import {
-  ArrowsClockwiseIcon,
   CameraIcon,
   CaretRightIcon,
   ImagesIcon,
@@ -14,7 +13,7 @@ import { useMedia } from "../app/useMedia.ts";
 import { Footer, PostCounter, Step, ComposerHeader } from "../components/chrome.tsx";
 import { CameraCapture } from "../components/CameraCapture.tsx";
 import { DeviceSaveStatus, MediaFrame, mediaNoun } from "../components/media.tsx";
-import { composeDraftPost, xWeightedLength, type MediaKind } from "../lib/draft.ts";
+import { composeDraftPost, xWeightedLength, isPending, canShareDraft, type Draft, type MediaKind } from "../lib/draft.ts";
 
 export function Composer() {
   const { state, nav } = useApp();
@@ -28,11 +27,12 @@ export function Composer() {
         <div className="draft-meta">
           <span>{current.index}本目の投稿案</span>
           <button type="button" className="meta-link" onClick={() => nav.push({ view: "history" })}>
-            保存した投稿案 {history.length}
+            下書き {history.length}
             <CaretRightIcon size={14} weight="bold" aria-hidden="true" />
           </button>
         </div>
 
+        <p className="session-info">下書きはこのページ内だけ。再読み込みで消えます。</p>
         <Step number={1} title="ハッシュタグ" titleId="step-tags-title" aside="複数可・次の投稿に引き継ぎ">
           <TagField />
         </Step>
@@ -44,13 +44,13 @@ export function Composer() {
           titleId="step-record-title"
           action={<RecordControls openPicker={picker.open} />}
         >
-          <MediaBlock openPicker={picker.open} />
-          <LibraryControl openPicker={picker.openLibrary} />
           <AutoSummarySetting />
+          <MediaBlock openPicker={picker.open} openLibrary={picker.openLibrary} />
+          {!current.media && <LibraryControl openPicker={picker.openLibrary} />}
         </Step>
 
         <Step number={3} title="投稿文" titleId="step-body-title" aside={<GenerationLabel />}>
-          <BodyField />
+          <BodyField draft={current} />
         </Step>
 
         <Step
@@ -69,12 +69,13 @@ export function Composer() {
 }
 
 function ComposerFooter() {
-  const { state, saveBusy, captureBusy, openPostSheet } = useApp();
+  const { state, saveBusy, postShareBusy, openPostSheet, goNext } = useApp();
   const { current } = state;
   const ready =
-    current.body.trim().length > 0 && current.generation !== "generating" && !saveBusy && captureBusy === null;
+    canShareDraft(current) && !saveBusy && !postShareBusy;
   return (
     <Footer>
+      {(current.openedInX || current.shared) && <button type="button" className="text-button" disabled={!ready} onClick={() => goNext(true)}>完了して次へ（この案を消去）</button>}
       <button type="button" className="primary-button" disabled={!ready} onClick={() => openPostSheet(current.id)}>
         ポスト確認
       </button>
@@ -148,7 +149,7 @@ function useRecordPicker() {
   const camera = cameraKind ? <CameraCapture
     kind={cameraKind}
     onClose={() => setCameraKind(null)}
-    onFile={file => { setCameraKind(null); void captureFile(file, cameraKind); }}
+    onFile={(file, interrupted) => { setCameraKind(null); void captureFile(file, cameraKind, interrupted ? "interrupted" : undefined); }}
     onLibrary={() => { openLibrary(); setCameraKind(null); }}
   /> : null;
 
@@ -191,9 +192,9 @@ function useRecordPicker() {
 }
 
 function LibraryControl({ openPicker }: { openPicker: () => void }) {
-  const { saveBusy, captureBusy } = useApp();
+  const { saveBusy, postShareBusy } = useApp();
   return (
-    <button type="button" className="outline-button library-button" onClick={openPicker} disabled={saveBusy || captureBusy !== null}>
+    <button type="button" className="outline-button library-button" onClick={openPicker} disabled={saveBusy || postShareBusy}>
       <ImagesIcon size={20} aria-hidden="true" />
       写真・動画を選ぶ
     </button>
@@ -201,11 +202,11 @@ function LibraryControl({ openPicker }: { openPicker: () => void }) {
 }
 
 function RecordControls({ openPicker }: { openPicker: () => void }) {
-  const { captureKind, setCaptureKind, saveBusy, captureBusy } = useApp();
+  const { captureKind, setCaptureKind, saveBusy, postShareBusy } = useApp();
 
   return (
     <div className="record-controls">
-      <button type="button" className="outline-button" onClick={openPicker} disabled={saveBusy || captureBusy !== null}>
+      <button type="button" className="outline-button" onClick={openPicker} disabled={saveBusy || postShareBusy}>
         <CameraIcon size={20} aria-hidden="true" />
         記録する
       </button>
@@ -227,32 +228,22 @@ function RecordControls({ openPicker }: { openPicker: () => void }) {
   );
 }
 
-function MediaBlock({ openPicker }: { openPicker: () => void }) {
-  const { state, persistence, captureKind, saveBusy, postShareBusy, captureBusy, saveMedia, confirmSaved, saveAgain } = useApp();
+function MediaBlock({ openPicker, openLibrary }: { openPicker: () => void; openLibrary: () => void }) {
+  const { state, captureKind, saveBusy, postShareBusy, saveMedia } = useApp();
   const draft = state.current;
   const media = draft.media;
-  const view = useMedia(persistence, media?.id, { remember: true });
-  const importing =
-    captureBusy !== null ? (
-      <div className="save-box" aria-live="polite" role="status">
-        <p className="status-line">
-          <ArrowsClockwiseIcon size={20} className="spin" aria-hidden="true" />
-          {mediaNoun(captureBusy)}を取り込んでいます…
-        </p>
-      </div>
-    ) : null;
+  const view = useMedia(media);
 
   if (!media) {
     return (
       <>
-        <button type="button" className="media-empty" onClick={openPicker} disabled={saveBusy || captureBusy !== null}>
+        <button type="button" className="media-empty" onClick={openPicker} disabled={saveBusy || postShareBusy}>
           <CameraIcon size={28} aria-hidden="true" />
           <span className="media-empty-title">LTのスライドや様子を記録</span>
           <span className="media-empty-note">
             {captureKind === "video" ? "動画" : "写真"}を撮影して、投稿文をつくります
           </span>
         </button>
-        {importing}
       </>
     );
   }
@@ -260,16 +251,16 @@ function MediaBlock({ openPicker }: { openPicker: () => void }) {
   return (
     <div className="media">
       <MediaFrame media={media} view={view} missingHint="「写真・動画を選ぶ」からもう一度選び直すか、「記録する」で撮影してください。" />
-      {importing}
-      <DeviceSaveStatus
-        media={media}
-        busy={saveBusy}
-        ready={view?.status === "ready" && !postShareBusy}
-        onSave={() => void saveMedia(draft.id)}
-        onSaveByDownload={() => void saveMedia(draft.id, "download")}
-        onConfirm={() => confirmSaved(draft.id, media.id)}
-        onAgain={() => void saveAgain(draft.id, media.id)}
-      />
+      <div className="media-actions">
+        <LibraryControl openPicker={openLibrary} />
+        <DeviceSaveStatus
+          media={media}
+          busy={saveBusy}
+          ready={view?.status === "ready" && !postShareBusy}
+          onSave={() => void saveMedia(draft.id)}
+          onSaveByDownload={() => void saveMedia(draft.id, "download")}
+        />
+      </div>
     </div>
   );
 }
@@ -277,26 +268,18 @@ function MediaBlock({ openPicker }: { openPicker: () => void }) {
 /* ---------- ③ post text (FR-05, FR-06) ---------- */
 
 function AutoSummarySetting() {
-  const { serverAiState: ai, recheckAi, cancelAi, autoSummary, setAutoSummary, state, retryGenerate } = useApp();
+  const { serverAiState: ai, recheckAi, autoSummary, setAutoSummary } = useApp();
   return (
-    <div className="auto-summary-setting">
-      <strong>サーバーで要約</strong>
-      <p className="field-note">要約時は縮小した写真をCloudflareへ送信します。写真・動画の原本と投稿履歴はこの端末（ブラウザ）に保存します。</p>
+    <div className="auto-summary-setting" data-connection={ai.phase}>
       <label className="auto-summary-label">
-        <input type="checkbox" checked={autoSummary} onChange={event => { setAutoSummary(event.target.checked); if (!event.target.checked) cancelAi(); }} />
-        写真から自動で投稿文をつくる
+        <input type="checkbox" checked={autoSummary} onChange={e => setAutoSummary(e.target.checked)} />
+        写真・動画から自動で投稿文をつくる
       </label>
-      {ai.phase === "checking" ? <p className="field-note" role="status">サーバー接続を確認しています…</p> : null}
-      {ai.phase === "unavailable" ? <p className="field-note" role="status">サーバー要約を利用できません。写真を残して、手入力で続けられます。</p> : null}
-      {ai.phase === "ready" ? <p className="field-note" role="status">要約サーバーに接続しました。</p> : null}
-      {ai.phase !== "checking" && state.current.generation !== "generating" ? <button className="outline-button" type="button" onClick={() => void recheckAi()}>接続を再確認</button> : null}
-      {state.current.generation === "generating" ? <button className="outline-button" type="button" onClick={cancelAi}>生成を中止</button> : null}
-      {state.current.media?.kind === "video" ? <p className="field-note">動画は約5秒ごとの場面から投稿文を作ります。長い動画は全体から最大12場面を選びます。音声は解析しません。</p> : null}
-      {ai.phase === "ready" && state.current.media && state.current.generation !== "generating" ? (
-        <button className="outline-button" type="button" onClick={() => void retryGenerate(state.current.id)}>
-          {state.current.body ? "投稿文を作り直す" : "投稿文をつくる"}
-        </button>
-      ) : null}
+      <p className="field-note">要約時は縮小画像をCloudflareに送信します。動画は静止画のみで、音声は送りません。</p>
+      {ai.phase === "unavailable" && <div className="field-note" role="status">
+        サーバー要約を利用できません。手入力で続けられます。
+        <button className="inline-action" type="button" onClick={() => void recheckAi()}>接続を再確認</button>
+      </div>}
     </div>
   );
 }
@@ -304,15 +287,19 @@ function AutoSummarySetting() {
 function GenerationLabel() {
   const { state } = useApp();
   const { generation, bodySource } = state.current;
+  if (generation === "queued") return <>順番待ち</>;
   if (generation === "generating") return <>AIで生成中…</>;
   if (bodySource === "user") return <>編集済み</>;
   if (bodySource === "ai" && generation === "done") return <>AIで生成</>;
   return null;
 }
 
-function BodyField() {
-  const { state, dispatch, aiEnabled, serverAiState, retryGenerate } = useApp();
-  const draft = state.current;
+export function BodyField({draft}: {draft: Draft}) {
+  const { dispatch, serverAiState, retryGenerate, cancelAi } = useApp();
+  const draftId = draft.id;
+  const failed = draft.generation === "quota" ||
+    (draft.generation === "failed" && draft.generationError !== "cancelled");
+  const retry = () => void retryGenerate(draftId);
   const count = xWeightedLength(composeDraftPost(draft));
   const textRef = useRef<HTMLTextAreaElement>(null);
 
@@ -326,35 +313,39 @@ function BodyField() {
 
   return (
     <div className="body-field">
-      {serverAiState.phase === "ready" && (draft.generation === "failed" || draft.generation === "quota") && draft.generationError !== 'cancelled' ? (
-        <div className="notice is-error" role="alert">
-          <WarningCircleIcon size={20} weight="fill" aria-hidden="true" />
-          <div>
-            <p>
-              {draft.generation === "quota"
-                ? "利用上限に達しました。時間をおいて再試行するか、手入力してください。"
-                : aiFailureMessage(draft.generationError)}
-            </p>
-            <button type="button" className="inline-action" onClick={() => void retryGenerate(draft.id)}>
-              再試行
-            </button>
-          </div>
+      {isPending(draft) && <div className="generation-line" role="status">
+        <span>{draft.generation === "queued" ? "順番待ちです" : "投稿文を作成中です"}</span>
+        <button className="inline-action" type="button" onClick={() => cancelAi(draftId)}>生成を中止</button>
+      </div>}
+      {failed && <div className="notice is-error" role="alert">
+        <WarningCircleIcon size={20} aria-hidden="true" />
+        <div>
+          <p>{draft.generation === "quota" ? "無料枠または利用上限に達しました。手入力で続けられます。" : aiFailureMessage(draft.generationError)}</p>
+          {serverAiState.phase === "ready" && <button className="inline-action" type="button" onClick={retry}>再試行</button>}
         </div>
-      ) : null}
-      {draft.generation === 'failed' && draft.generationError === 'cancelled' ? <p className="field-note" role="status">{aiFailureMessage('cancelled')}</p> : null}
-      {draft.generation === "generating" ? (
-        <p className="field-note" role="status" aria-live="polite">投稿文を作成中です。先に編集することもできます。</p>
-      ) : null}
+      </div>}
+      {draft.generationError === "cancelled" && <p className="field-note" role="status">{aiFailureMessage("cancelled")}</p>}
       <textarea
         ref={textRef}
         className="text-box"
         rows={3}
         value={draft.body}
         aria-label="投稿文"
-        placeholder={aiEnabled ? "写真を選ぶと投稿文が入ります。手入力もできます。" : "このLTの内容を入力（100文字程度が目安）"}
-        onChange={(event) => dispatch({ type: "setBody", body: event.target.value })}
+        placeholder="気になったことをひとこと。手入力もできます。"
+        onChange={(event) => dispatch({ type: "setBody", draftId, body: event.target.value })}
       />
-      <PostCounter count={count} />
+      {draft.suggestion && <aside className="candidate" aria-label="AIの提案">
+        <strong>AIの提案</strong>
+        <p>{draft.suggestion}</p>
+        <button type="button" className="small-button" onClick={() => dispatch({type:"acceptSuggestion",draftId})}>この案を使う</button>
+        <button type="button" className="text-button" onClick={() => dispatch({type:"discardSuggestion",draftId})}>閉じる</button>
+      </aside>}
+      <div className="body-actions">
+        {draft.previousBody !== undefined && <button className="inline-action" type="button" onClick={() => dispatch({type:"undoSuggestion",draftId})}>元に戻す</button>}
+        {draft.media && serverAiState.phase === "ready" && !failed && !isPending(draft) &&
+          <button type="button" className="inline-action" onClick={retry}>{draft.body ? "投稿文を作り直す" : "投稿文をつくる"}</button>}
+        <PostCounter count={count} />
+      </div>
     </div>
   );
 }

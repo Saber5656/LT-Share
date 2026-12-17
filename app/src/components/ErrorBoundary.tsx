@@ -13,10 +13,10 @@ function forgetSavedScreen() {
 
 /**
  * Last line of defence: a rendering error shows a recoverable message instead of a
- * white screen. Nothing is deleted here; drafts and media stay in on-device storage.
+ * white screen. The controller lives above the screen boundary.
  */
 export class ErrorBoundary extends Component<
-  // onReset runs when the user asks to try again (the app uses it to boot from storage again).
+  // onReset runs when the user asks to try again (the app returns to the composer).
   { children: ReactNode; onReset?: () => void },
   { error: Error | null }
 > {
@@ -42,7 +42,7 @@ export class ErrorBoundary extends Component<
                 <strong>問題が発生しました。</strong>
               </p>
               <p>
-                画面の表示中にエラーが起きました。このエラーで、保存済みの投稿案や写真・動画が削除されることはありません。
+                画面をもう一度表示してください。再読み込みすると、このページの下書きは消えます。
               </p>
             </div>
           </div>

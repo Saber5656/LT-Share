@@ -10,14 +10,6 @@ const expected = `${body}\n\n開発者：\n\n#aimeetup`;
 const sheet = (page: Page) => page.getByRole("dialog", { name: "ポスト確認" });
 const primary = (page: Page) => sheet(page).getByRole("button", { name: "写真と本文をXへ", exact: true });
 const calls = (page: Page) => page.evaluate(() => (window as unknown as { handoffCalls: Call[] }).handoffCalls);
-const persistedBodies = (page: Page) => page.evaluate(() => new Promise<string[]>((resolve) => {
-  const request = indexedDB.open("lt-share");
-  request.onsuccess = () => {
-    const read = request.result.transaction("drafts").objectStore("drafts").getAll();
-    read.onsuccess = () => { request.result.close(); resolve(read.result.map(d => d.body)); };
-  };
-}));
-
 async function expectAlternatives(page: Page, open: boolean) {
   const details = sheet(page).locator("details").filter({ has: page.locator("summary", { hasText: "共有できない場合" }) });
   await expect(details).toHaveCount(1);
@@ -117,93 +109,15 @@ test("pending share is single-flight and an unsettled share becomes retryable", 
   await page.clock.install();
   await primary(page).click();
   await expect(sheet(page).getByRole("button", { name: "共有画面を開いています…" })).toBeDisabled();
-  // Reopening the sheet must not enable a second call while the OS owns the first.
+  // Block a second call while the OS owns the first.
   await sheet(page).getByRole("button", { name: "閉じる", exact: true }).click();
   await expect(page.getByRole("button", { name: "端末に保存", exact: true })).toBeDisabled();
-  await page.getByRole("button", { name: "ポスト確認", exact: true }).click();
-  await expect(sheet(page).getByRole("button", { name: "共有画面を開いています…" })).toBeDisabled();
+  const check = page.getByRole("button", { name: "ポスト確認", exact: true });
+  await expect(check).toBeDisabled();
   expect(await calls(page)).toHaveLength(1);
   await page.clock.fastForward(60_001);
+  await check.click();
   await expect(primary(page)).toBeEnabled();
   await expect(sheet(page).getByRole("status")).toContainText("共有結果を確認できませんでした");
   await expectAlternatives(page, true);
-});
-
-test("missing original blocks photo handoff and offers reselect", async ({ page }) => {
-  await start(page);
-  await expect.poll(() => persistedBodies(page)).toContain(body);
-  await page.evaluate(async () => {
-    await new Promise<void>((resolve, reject) => {
-      const request = indexedDB.open("lt-share");
-      request.onsuccess = () => {
-        const tx = request.result.transaction("media", "readwrite");
-        tx.objectStore("media").clear();
-        tx.oncomplete = () => { request.result.close(); resolve(); };
-        tx.onerror = () => reject(tx.error);
-      };
-    });
-  });
-  await page.reload();
-  await page.getByRole("button", { name: "ポスト確認", exact: true }).click();
-  await expect(primary(page)).toBeDisabled();
-  await expect(sheet(page).getByText(/写真を読み込めません/)).toBeVisible();
-  await expectAlternatives(page, true);
-  await sheet(page).getByRole("button", { name: "写真を選び直すために戻る" }).click();
-  await expect(sheet(page)).not.toBeVisible();
-  expect(await calls(page)).toHaveLength(0);
-});
-
-test("slow storage keeps media primary disabled until the original File is ready", async ({ page }) => {
-  await page.addInitScript(() => {
-    const original = Object.getOwnPropertyDescriptor(IDBRequest.prototype, "onsuccess")!;
-    Object.defineProperty(IDBRequest.prototype, "onsuccess", {
-      configurable: true, get: original.get,
-      set(this: IDBRequest, handler: ((ev: Event) => void) | null) {
-        const source = this.source as { name?: string } | null;
-        const slow = sessionStorage.getItem("slowPhotoRead") === "1" && source?.name === "media";
-        original.set!.call(this, slow && handler ? (event: Event) => {
-          setTimeout(() => handler.call(this, event), 1500);
-        } : handler);
-      },
-    });
-  });
-  await start(page);
-  await expect.poll(() => persistedBodies(page)).toContain(body);
-  await page.evaluate(() => sessionStorage.setItem("slowPhotoRead", "1"));
-  await page.reload();
-  await page.getByRole("button", { name: "ポスト確認", exact: true }).click();
-  await expect(primary(page)).toBeDisabled();
-  await expect(sheet(page).getByText("写真を準備しています…", { exact: true })).toBeVisible();
-  await expectAlternatives(page, false);
-  await expect(sheet(page).locator("a.primary-button")).toHaveCount(0);
-  await expect(primary(page)).toBeEnabled();
-  await expectAlternatives(page, false);
-  await primary(page).click();
-  expect((await calls(page))[0]).toMatchObject({ text: expected, activation: true, sameTask: true });
-});
-
-test("original read error opens alternatives without losing the stored photo", async ({ page }) => {
-  await page.addInitScript(() => {
-    const get = IDBObjectStore.prototype.get;
-    IDBObjectStore.prototype.get = function (...args: Parameters<IDBObjectStore["get"]>) {
-      if (this.name === "media" && sessionStorage.getItem("failOriginalRead") === "1") {
-        throw new DOMException("read failed", "UnknownError");
-      }
-      return get.apply(this, args);
-    };
-  });
-  await start(page);
-  await expect.poll(() => persistedBodies(page)).toContain(body);
-  await page.evaluate(() => sessionStorage.setItem("failOriginalRead", "1"));
-  await page.reload();
-  await page.getByRole("button", { name: "ポスト確認", exact: true }).click();
-  await expect(primary(page)).toBeDisabled();
-  await expectAlternatives(page, true);
-  expect(await calls(page)).toHaveLength(0);
-  await page.evaluate(() => sessionStorage.removeItem("failOriginalRead"));
-  await page.reload();
-  await expect(page.getByRole("img", { name: "記録した写真" })).toBeVisible();
-  await page.getByRole("button", { name: "ポスト確認", exact: true }).click();
-  await expect(primary(page)).toBeEnabled();
-  await expectAlternatives(page, false);
 });

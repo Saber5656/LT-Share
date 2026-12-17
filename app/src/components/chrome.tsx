@@ -4,11 +4,11 @@ import { useApp } from "../app/context.ts";
 import { X_POST_LIMIT } from "../lib/draft.ts";
 
 export function ComposerHeader() {
-  const { goNext, captureBusy } = useApp();
+  const { goNext, saveBusy, postShareBusy } = useApp();
   return (
     <header className="app-header">
       <h1 className="app-title">LT Share</h1>
-      <button type="button" className="header-action" disabled={captureBusy !== null} onClick={() => void goNext()}>
+      <button type="button" className="header-action" disabled={saveBusy || postShareBusy} onClick={() => void goNext()}>
         次の投稿へ
         <CaretRightIcon size={18} weight="bold" aria-hidden="true" />
       </button>
@@ -85,31 +85,10 @@ export function PostCounter({ count }: { count: number }) {
       </p>
       {over ? (
         <p className="over-note" role="alert">
-          Xの上限を超えています。本文を短くするか、タグを減らしてください。
+          Xの上限を超えています（X換算であと{count - X_POST_LIMIT}削減）。本文を短くするか、タグを減らしてください。
         </p>
       ) : null}
     </>
-  );
-}
-
-// Only an editing restriction needs a persistent banner. Routine browser-save
-// status is deliberately absent from the capture/post flow.
-export function StorageBanner() {
-  const { storageProblem } = useApp();
-  if (storageProblem?.kind !== "readonly") return null;
-
-  return (
-    <div className="app-banner is-sticky">
-      <div className="notice is-error" role="alert">
-        <WarningCircleIcon size={20} weight="fill" aria-hidden="true" />
-        <div>
-          <p>別のタブで開いています。このタブでは編集できません。</p>
-          <button type="button" className="inline-action" onClick={() => window.location.reload()}>
-            再読込
-          </button>
-        </div>
-      </div>
-    </div>
   );
 }
 

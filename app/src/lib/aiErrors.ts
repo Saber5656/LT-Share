@@ -3,7 +3,7 @@ export type AiErrorCode = 'unreadable' | 'authentication' | 'timeout' | 'unavail
 export function aiFailureMessage(code?: AiErrorCode): string {
   switch (code) {
     case 'unreadable': return '内容を読み取れませんでした。スライドを大きく撮り直すか、本文を入力してください。';
-    case 'authentication': return 'ログインの確認が必要です。このページを開き直してから再試行してください。';
+    case 'authentication': return 'ログインの確認が必要です。手入力でも続けられます。ページを開き直すと下書きは消えます。';
     case 'timeout': return '要約に時間がかかっています。記録は残っています。再試行するか、手入力で続けられます。';
     case 'unavailable': return '要約サーバーを利用できません。記録を残して、手入力で続けられます。';
     case 'network': return '通信できませんでした。接続を確認して再試行してください。記録は残っています。';
